@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Run Planner</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
 <style>
 /* One full-screen map. A distance card floats on top, three buttons sit at the bottom, and a sheet slides up for a tapped pin. */
 :root{--bg:#fff;--fg:#14201a;--muted:#5b6b62;--line:#dfe5e1;--accent:#0e7a5f;--ink:#fff;--route:#e2551b;
@@ -22,6 +23,7 @@ html,body{height:100%;margin:0;font:16px/1.4 var(--font);color:var(--fg);backgro
 #find{display:flex;gap:6px}
 #find input{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:0 10px;min-height:44px}
 #find button{flex:0 0 auto}
+#locBtn{flex:0 0 auto;min-height:40px;font-size:14.5px}
 #results{list-style:none;margin:0;padding:0;max-height:40vh;overflow:auto;border-top:1px solid var(--line)}
 #results li{padding:10px 4px;border-bottom:1px solid var(--line);cursor:pointer;font-size:14.5px}
 #results li small{display:block;color:var(--muted)}
@@ -46,7 +48,7 @@ ul.why{margin:0;padding-left:20px;font-size:14.5px}ul.why li{margin:2px 0}
 .note{font-size:12.5px;color:var(--muted);margin:0}
 .pin{background:var(--accent);color:#fff;border:2px solid #fff;border-radius:14px;font:700 12px var(--font);display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.45);white-space:nowrap}
 .start{background:#1d8a4a;color:#fff;border:2px solid #fff;border-radius:8px;font:700 11px var(--font);display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.45)}
-.leaflet-top{top:calc(130px + env(safe-area-inset-top,0px))}
+.leaflet-top{top:calc(180px + env(safe-area-inset-top,0px))}
 </style>
 </head>
 <body>
@@ -61,6 +63,7 @@ ul.why{margin:0;padding-left:20px;font-size:14.5px}ul.why li{margin:2px 0}
     <input id="addr" type="search" placeholder="Type start address, e.g. building or street" aria-label="Start address">
     <button type="submit" class="main">Find</button>
   </form>
+  <button type="button" id="locBtn">Use my current location as start</button>
   <ul id="results" hidden></ul>
 </div>
 
@@ -84,6 +87,8 @@ ul.why{margin:0;padding-left:20px;font-size:14.5px}ul.why li{margin:2px 0}
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js"></script>
 <script>
 "use strict";
 const AREA={search:"Ajman, United Arab Emirates",centre:[25.39,55.5]}; // change later to add areas
@@ -95,8 +100,19 @@ const save=(k,v)=>{try{localStorage.setItem("run:"+k,JSON.stringify(v))}catch(e)
 const S={start:load("start",null),pins:load("pins",[]),legs:[],setting:false,open:-1,req:0};
 
 const map=L.map("map",{zoomControl:true}).setView(S.start||AREA.centre,S.start?16:13);
-// Esri World Street Map: free, no key, street and area names in English
-L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",{maxZoom:19,maxNativeZoom:19,attribution:"Map © Esri, HERE, Garmin, OpenStreetMap"}).addTo(map);
+// Base map: OpenFreeMap vector map (free, no key) with every label forced to English,
+// falling back to English transliteration, then the local name. Esri raster map if that fails.
+const EN=["coalesce",["get","name:en"],["get","name_en"],["get","name:latin"],["get","name_int"],["get","name"]];
+(async function baseMap(){
+  try{
+    const gl=document.createElement("canvas").getContext("webgl"); if(!gl||!window.maplibregl||!L.maplibreGL) throw new Error("no webgl");
+    const st=await (await fetch("https://tiles.openfreemap.org/styles/liberty")).json();
+    st.layers.forEach(l=>{ const f=l.layout&&l.layout["text-field"]; if(l.type==="symbol"&&f&&JSON.stringify(f).includes("name")) l.layout["text-field"]=EN; });
+    L.maplibreGL({style:st,attribution:"© OpenFreeMap © OpenMapTiles © OpenStreetMap"}).addTo(map);
+  }catch(e){
+    L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",{maxZoom:19,attribution:"Map © Esri, OpenStreetMap"}).addTo(map);
+  }
+})();
 const routeLine=L.polyline([],{color:getComputedStyle(document.documentElement).getPropertyValue("--route").trim()||"#e2551b",weight:5}).addTo(map);
 const marks=L.layerGroup().addTo(map);
 
@@ -164,6 +180,23 @@ $("find").addEventListener("submit",async e=>{
 });
 $("addr").addEventListener("focus",()=>{ if($("results").children.length) $("results").hidden=false; });
 map.on("movestart",()=>{ $("results").hidden=true; });
+
+// ---- current location ----
+let meDot=null, meRing=null, watching=false;
+function showMe(pos){ const p=[pos.coords.latitude,pos.coords.longitude];
+  if(!meDot){ meRing=L.circle(p,{radius:pos.coords.accuracy,color:"#2a7de1",weight:1,fillOpacity:.12,interactive:false}).addTo(map);
+    meDot=L.circleMarker(p,{radius:8,color:"#fff",weight:3,fillColor:"#2a7de1",fillOpacity:1,interactive:false}).addTo(map); }
+  else { meDot.setLatLng(p); meRing.setLatLng(p).setRadius(pos.coords.accuracy); }
+  return p; }
+$("locBtn").onclick=()=>{
+  if(!navigator.geolocation){ $("msg").textContent="This browser can't share location."; return; }
+  $("msg").textContent="Finding you…";
+  navigator.geolocation.getCurrentPosition(pos=>{
+    const p=showMe(pos); S.start=[+p[0].toFixed(6),+p[1].toFixed(6)]; S.setting=false; map.setView(p,17); redraw();
+    if(!watching){ watching=true; navigator.geolocation.watchPosition(showMe,()=>{},{enableHighAccuracy:true}); }
+  },err=>{ $("msg").textContent=err.code===1?"Location is blocked. Allow it in Chrome's site settings.":"Couldn't get your location. Try again outside."; },
+  {enableHighAccuracy:true,timeout:15000,maximumAge:0});
+};
 
 // ---- pin sheet ----
 let mini=null,ring=null;
