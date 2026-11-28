@@ -17,7 +17,14 @@
 html,body{height:100%;margin:0;font:16px/1.4 var(--font);color:var(--fg);background:var(--bg)}
 #map{position:fixed;inset:0}
 .card{position:fixed;z-index:1000;background:var(--bg);border-radius:14px;box-shadow:0 2px 14px rgba(0,0,0,.25)}
-#top{top:calc(10px + env(safe-area-inset-top,0px));left:max(10px,env(safe-area-inset-left,0px));right:max(10px,env(safe-area-inset-right,0px));padding:10px 14px;display:flex;align-items:center;gap:12px}
+#top{top:calc(10px + env(safe-area-inset-top,0px));left:max(10px,env(safe-area-inset-left,0px));right:max(10px,env(safe-area-inset-right,0px));padding:10px 14px;display:flex;flex-direction:column;gap:8px}
+#top .row1{display:flex;align-items:center;gap:12px}
+#find{display:flex;gap:6px}
+#find input{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:0 10px;min-height:44px}
+#find button{flex:0 0 auto}
+#results{list-style:none;margin:0;padding:0;max-height:40vh;overflow:auto;border-top:1px solid var(--line)}
+#results li{padding:10px 4px;border-bottom:1px solid var(--line);cursor:pointer;font-size:14.5px}
+#results li small{display:block;color:var(--muted)}
 #top .km{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
 #top .lbl{font-size:13px;color:var(--muted)}
 #top .msg{flex:1;font-size:14px;color:var(--muted);text-align:right}
@@ -39,15 +46,22 @@ ul.why{margin:0;padding-left:20px;font-size:14.5px}ul.why li{margin:2px 0}
 .note{font-size:12.5px;color:var(--muted);margin:0}
 .pin{background:var(--accent);color:#fff;border:2px solid #fff;border-radius:14px;font:700 12px var(--font);display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.45);white-space:nowrap}
 .start{background:#1d8a4a;color:#fff;border:2px solid #fff;border-radius:8px;font:700 11px var(--font);display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.45)}
-.leaflet-top{top:calc(70px + env(safe-area-inset-top,0px))}
+.leaflet-top{top:calc(130px + env(safe-area-inset-top,0px))}
 </style>
 </head>
 <body>
 <div id="map"></div>
 
-<div class="card" id="top" role="status">
-  <div><div class="km" id="km">0.00</div><div class="lbl">km from start</div></div>
-  <div class="msg" id="msg">Tap the map to set your start</div>
+<div class="card" id="top">
+  <div class="row1" role="status">
+    <div><div class="km" id="km">0.00</div><div class="lbl">km from start</div></div>
+    <div class="msg" id="msg">Tap the map to set your start</div>
+  </div>
+  <form id="find" autocomplete="off">
+    <input id="addr" type="search" placeholder="Type start address, e.g. building or street" aria-label="Start address">
+    <button type="submit" class="main">Find</button>
+  </form>
+  <ul id="results" hidden></ul>
 </div>
 
 <div class="card" id="bar">
@@ -81,7 +95,8 @@ const save=(k,v)=>{try{localStorage.setItem("run:"+k,JSON.stringify(v))}catch(e)
 const S={start:load("start",null),pins:load("pins",[]),legs:[],setting:false,open:-1,req:0};
 
 const map=L.map("map",{zoomControl:true}).setView(S.start||AREA.centre,S.start?16:13);
-L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"© OpenStreetMap"}).addTo(map);
+// CARTO Voyager shows place and street names in English
+L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",{maxZoom:20,subdomains:"abcd",attribution:"© OpenStreetMap © CARTO"}).addTo(map);
 const routeLine=L.polyline([],{color:getComputedStyle(document.documentElement).getPropertyValue("--route").trim()||"#e2551b",weight:5}).addTo(map);
 const marks=L.layerGroup().addTo(map);
 
@@ -129,6 +144,25 @@ map.on("click",e=>{
 $("startBtn").onclick=()=>{S.setting=!S.setting;redraw()};
 $("undoBtn").onclick=()=>{S.pins.pop();closeSheet();redraw()};
 $("clearBtn").onclick=()=>{S.pins=[];closeSheet();redraw()};
+
+// ---- start address search (English results, UAE only) ----
+$("find").addEventListener("submit",async e=>{
+  e.preventDefault(); const q=$("addr").value.trim(); if(!q) return;
+  const ul=$("results"); ul.hidden=false; ul.replaceChildren(Object.assign(document.createElement("li"),{textContent:"Searching…"}));
+  try{
+    const c=map.getCenter(); const box=[c.lng-0.6,c.lat+0.6,c.lng+0.6,c.lat-0.6].join(",");
+    const r=await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=6&countrycodes=ae&accept-language=en&viewbox=${box}&q=`+encodeURIComponent(q));
+    const j=await r.json(); ul.replaceChildren();
+    if(!j.length){ ul.append(Object.assign(document.createElement("li"),{textContent:"No match. Try a nearby building, mall, school or street name, or tap the map instead."})); return; }
+    j.forEach(x=>{ const li=document.createElement("li"); const parts=x.display_name.split(", ");
+      li.textContent=parts[0]; const sm=document.createElement("small"); sm.textContent=parts.slice(1,4).join(", "); li.append(sm);
+      li.onclick=()=>{ S.start=[+(+x.lat).toFixed(6),+(+x.lon).toFixed(6)]; S.setting=false; ul.hidden=true; $("addr").value=parts[0];
+        map.setView(S.start,17); redraw(); };
+      ul.append(li); });
+  }catch(err){ ul.replaceChildren(Object.assign(document.createElement("li"),{textContent:"Search isn't working right now. Tap the map to set your start instead."})); }
+});
+$("addr").addEventListener("focus",()=>{ if($("results").children.length) $("results").hidden=false; });
+map.on("movestart",()=>{ $("results").hidden=true; });
 
 // ---- pin sheet ----
 let mini=null,ring=null;
@@ -200,7 +234,7 @@ async function riskAt(p){
 }
 
 // ---- start ----
-if(!S.start){ fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&q="+encodeURIComponent(AREA.search)).then(r=>r.json()).then(j=>{if(j[0]&&!S.start) map.setView([+j[0].lat,+j[0].lon],14)}).catch(()=>{}); }
+if(!S.start){ fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=en&q="+encodeURIComponent(AREA.search)).then(r=>r.json()).then(j=>{if(j[0]&&!S.start) map.setView([+j[0].lat,+j[0].lon],14)}).catch(()=>{}); }
 redraw().then(()=>{ if(S.start&&S.pins.length) map.fitBounds(L.latLngBounds([S.start,...S.pins]),{padding:[60,60]}); });
 </script>
 </body>
