@@ -118,7 +118,8 @@ async function leg(a,b){
 async function redraw(){
   save("start",S.start); save("pins",S.pins);
   marks.clearLayers();
-  if(S.start) L.marker(S.start,{icon:L.divIcon({className:"start",html:"START",iconSize:[48,22]}),zIndexOffset:500}).addTo(marks);
+  if(S.start){ const sm=L.marker(S.start,{icon:L.divIcon({className:"start",html:"START",iconSize:[48,22]}),zIndexOffset:500,draggable:true,title:"Start (drag to move)"}).addTo(marks);
+    sm.on("dragend",e=>{const ll=e.target.getLatLng();S.start=[+ll.lat.toFixed(6),+ll.lng.toFixed(6)];redraw()}); }
   const id=++S.req; const stops=S.start?[S.start,...S.pins]:[]; const legs=[];
   for(let i=1;i<stops.length;i++) legs.push(await leg(stops[i-1],stops[i]));
   if(id!==S.req) return;
