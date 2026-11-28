@@ -95,8 +95,8 @@ const save=(k,v)=>{try{localStorage.setItem("run:"+k,JSON.stringify(v))}catch(e)
 const S={start:load("start",null),pins:load("pins",[]),legs:[],setting:false,open:-1,req:0};
 
 const map=L.map("map",{zoomControl:true}).setView(S.start||AREA.centre,S.start?16:13);
-// CARTO Voyager shows place and street names in English
-L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",{maxZoom:20,subdomains:"abcd",attribution:"© OpenStreetMap © CARTO"}).addTo(map);
+// Esri World Street Map: free, no key, street and area names in English
+L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",{maxZoom:19,maxNativeZoom:19,attribution:"Map © Esri, HERE, Garmin, OpenStreetMap"}).addTo(map);
 const routeLine=L.polyline([],{color:getComputedStyle(document.documentElement).getPropertyValue("--route").trim()||"#e2551b",weight:5}).addTo(map);
 const marks=L.layerGroup().addTo(map);
 
