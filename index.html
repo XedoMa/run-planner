@@ -185,9 +185,8 @@ map.on("movestart",()=>{ $("results").hidden=true; });
 // ---- current location ----
 let meDot=null, meRing=null, watching=false;
 function showMe(pos){ const p=[pos.coords.latitude,pos.coords.longitude];
-  if(!meDot){ meRing=L.circle(p,{radius:pos.coords.accuracy,color:"#2a7de1",weight:1,fillOpacity:.12,interactive:false}).addTo(map);
-    meDot=L.circleMarker(p,{radius:8,color:"#fff",weight:3,fillColor:"#2a7de1",fillOpacity:1,interactive:false}).addTo(map); }
-  else { meDot.setLatLng(p); meRing.setLatLng(p).setRadius(pos.coords.accuracy); }
+  if(!meDot) meDot=L.circleMarker(p,{radius:8,color:"#fff",weight:3,fillColor:"#2a7de1",fillOpacity:1,interactive:false}).addTo(map);
+  else meDot.setLatLng(p);
   return p; }
 // Find the runner as soon as the map opens: blue dot, map centred on it, and it becomes the start if none is saved.
 function locate(setStart,quiet){
