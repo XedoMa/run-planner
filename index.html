@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Run Planner</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+/* One full-screen map. A distance card floats on top, three buttons sit at the bottom, and a sheet slides up for a tapped pin. */
+:root{--bg:#fff;--fg:#14201a;--muted:#5b6b62;--line:#dfe5e1;--accent:#0e7a5f;--ink:#fff;--route:#e2551b;
+  --low:#1d8a4a;--med:#b7791f;--high:#c0392b;--lowbg:#e3f4ea;--medbg:#fbf0dc;--highbg:#fbe4e1;--gapbg:#e8ebf3;--gap:#55607a;
+  --font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+@media (prefers-color-scheme:dark){:root{--bg:#161e1a;--fg:#e6ece8;--muted:#9aa8a0;--line:#2a3630;--accent:#34b38c;--ink:#06130e;--route:#ff7a3d;
+  --low:#4cc77e;--med:#e2a948;--high:#ef6b5d;--lowbg:#173326;--medbg:#3a2d14;--highbg:#3d1b18;--gapbg:#232a3a;--gap:#a9b4cf;color-scheme:dark}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0;font:16px/1.4 var(--font);color:var(--fg);background:var(--bg)}
+#map{position:fixed;inset:0}
+.card{position:fixed;z-index:1000;background:var(--bg);border-radius:14px;box-shadow:0 2px 14px rgba(0,0,0,.25)}
+#top{top:calc(10px + env(safe-area-inset-top,0px));left:max(10px,env(safe-area-inset-left,0px));right:max(10px,env(safe-area-inset-right,0px));padding:10px 14px;display:flex;align-items:center;gap:12px}
+#top .km{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
+#top .lbl{font-size:13px;color:var(--muted)}
+#top .msg{flex:1;font-size:14px;color:var(--muted);text-align:right}
+#bar{bottom:calc(12px + env(safe-area-inset-bottom,0px));left:max(10px,env(safe-area-inset-left,0px));right:max(10px,env(safe-area-inset-right,0px));padding:8px;display:flex;gap:8px}
+button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:10px;min-height:46px;padding:0 12px;cursor:pointer;flex:1}
+button.on,button.main{background:var(--accent);border-color:var(--accent);color:var(--ink)}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#sheet{left:0;right:0;bottom:0;border-radius:16px 16px 0 0;padding:14px max(16px,env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));max-height:72vh;overflow:auto;display:flex;flex-direction:column;gap:10px}
+#sheet header{display:flex;align-items:center;gap:10px}
+#sheet h2{margin:0;font-size:19px;flex:1}
+.x{flex:0 0 auto;min-height:36px;width:36px;padding:0;border-radius:50%}
+.risk{display:flex;align-items:center;gap:10px;border-radius:12px;padding:10px 12px}
+.risk b{font-size:18px}
+.risk.low{background:var(--lowbg);color:var(--low)}.risk.med{background:var(--medbg);color:var(--med)}.risk.high{background:var(--highbg);color:var(--high)}.risk.gap{background:var(--gapbg);color:var(--gap)}
+ul.why{margin:0;padding-left:20px;font-size:14.5px}ul.why li{margin:2px 0}
+#close{height:190px;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
+.links{display:flex;gap:8px}
+.links a{flex:1;text-align:center;text-decoration:none;font-weight:600;border:1px solid var(--line);border-radius:10px;padding:12px 6px;color:var(--fg)}
+.note{font-size:12.5px;color:var(--muted);margin:0}
+.pin{background:var(--accent);color:#fff;border:2px solid #fff;border-radius:14px;font:700 12px var(--font);display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.45);white-space:nowrap}
+.start{background:#1d8a4a;color:#fff;border:2px solid #fff;border-radius:8px;font:700 11px var(--font);display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.45)}
+.leaflet-top{top:calc(70px + env(safe-area-inset-top,0px))}
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div class="card" id="top" role="status">
+  <div><div class="km" id="km">0.00</div><div class="lbl">km from start</div></div>
+  <div class="msg" id="msg">Tap the map to set your start</div>
+</div>
+
+<div class="card" id="bar">
+  <button id="startBtn">Set start</button>
+  <button id="undoBtn">Undo pin</button>
+  <button id="clearBtn">Clear pins</button>
+</div>
+
+<div class="card" id="sheet" hidden>
+  <header><h2 id="sTitle">Pin</h2><button class="x" id="sClose" aria-label="Close">✕</button></header>
+  <div class="risk gap" id="sRisk"><b id="sLevel">Checking…</b><span id="sSub"></span></div>
+  <ul class="why" id="sWhy"></ul>
+  <div id="close" aria-label="Satellite view of this spot"></div>
+  <div class="links">
+    <a id="sv" target="_blank" rel="noopener">Street View ↗</a>
+    <a id="mp" target="_blank" rel="noopener">Mapillary ↗</a>
+  </div>
+  <button id="sRemove">Remove this pin</button>
+  <p class="note">Risk comes from OpenStreetMap tags within 150 m. Lighting and empty buildings are often not recorded, so check the street view too.</p>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+"use strict";
+const AREA={search:"Ajman, United Arab Emirates",centre:[25.39,55.5]}; // change later to add areas
+const ESRI="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
+const $=id=>document.getElementById(id);
+const load=(k,d)=>{try{const v=localStorage.getItem("run:"+k);return v?JSON.parse(v):d}catch(e){return d}};
+const save=(k,v)=>{try{localStorage.setItem("run:"+k,JSON.stringify(v))}catch(e){}};
+
+const S={start:load("start",null),pins:load("pins",[]),legs:[],setting:false,open:-1,req:0};
+
+const map=L.map("map",{zoomControl:true}).setView(S.start||AREA.centre,S.start?16:13);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"© OpenStreetMap"}).addTo(map);
+const routeLine=L.polyline([],{color:getComputedStyle(document.documentElement).getPropertyValue("--route").trim()||"#e2551b",weight:5}).addTo(map);
+const marks=L.layerGroup().addTo(map);
+
+// ---- distance helpers ----
+const rad=d=>d*Math.PI/180;
+function hav(a,b){const x=Math.sin(rad(b[0]-a[0])/2)**2+Math.cos(rad(a[0]))*Math.cos(rad(b[0]))*Math.sin(rad(b[1]-a[1])/2)**2;return 12742000*Math.asin(Math.sqrt(x))}
+const lineLen=l=>l.reduce((s,p,i)=>i?s+hav(l[i-1],p):0,0);
+
+// Walking route between two points along paths and streets; falls back to a straight line.
+const cache=new Map();
+async function leg(a,b){
+  const key=a.join()+";"+b.join(); if(cache.has(key)) return cache.get(key);
+  let pts=[a,b];
+  try{ const r=await fetch(`https://routing.openstreetmap.de/routed-foot/route/v1/driving/${a[1]},${a[0]};${b[1]},${b[0]}?overview=full&geometries=geojson`);
+    const j=await r.json(); if(j.routes&&j.routes[0]) pts=j.routes[0].geometry.coordinates.map(c=>[c[1],c[0]]); }catch(e){}
+  cache.set(key,pts); return pts;
+}
+
+async function redraw(){
+  save("start",S.start); save("pins",S.pins);
+  marks.clearLayers();
+  if(S.start) L.marker(S.start,{icon:L.divIcon({className:"start",html:"START",iconSize:[48,22]}),zIndexOffset:500}).addTo(marks);
+  const id=++S.req; const stops=S.start?[S.start,...S.pins]:[]; const legs=[];
+  for(let i=1;i<stops.length;i++) legs.push(await leg(stops[i-1],stops[i]));
+  if(id!==S.req) return;
+  S.legs=legs; let total=0; const cum=[];
+  legs.forEach(l=>{total+=lineLen(l);cum.push(total)});
+  routeLine.setLatLngs(legs.flat());
+  S.pins.forEach((p,i)=>{
+    const txt=(cum[i]/1000).toFixed(1)+" km";
+    const m=L.marker(p,{icon:L.divIcon({className:"pin",html:txt,iconSize:[58,26]}),draggable:true,title:"Pin "+(i+1)}).addTo(marks);
+    m.on("click",()=>openPin(i)); m.on("dragend",e=>{const ll=e.target.getLatLng();S.pins[i]=[ll.lat,ll.lng];redraw().then(()=>openPin(i))});
+  });
+  $("km").textContent=(total/1000).toFixed(2);
+  $("msg").textContent=S.setting?"Tap the map to place your start":!S.start?"Tap the map to set your start":S.pins.length?`${S.pins.length} pin${S.pins.length>1?"s":""} · along paths`:"Tap the map to drop a pin";
+  $("startBtn").classList.toggle("on",S.setting);
+  return cum;
+}
+
+map.on("click",e=>{
+  const p=[+e.latlng.lat.toFixed(6),+e.latlng.lng.toFixed(6)];
+  if(S.setting||!S.start){ S.start=p; S.setting=false; redraw(); return; }
+  S.pins.push(p); redraw().then(()=>openPin(S.pins.length-1));
+});
+$("startBtn").onclick=()=>{S.setting=!S.setting;redraw()};
+$("undoBtn").onclick=()=>{S.pins.pop();closeSheet();redraw()};
+$("clearBtn").onclick=()=>{S.pins=[];closeSheet();redraw()};
+
+// ---- pin sheet ----
+let mini=null,ring=null;
+async function openPin(i){
+  const p=S.pins[i]; if(!p) return; S.open=i; $("sheet").hidden=false;
+  const cum=S.legs.slice(0,i+1).reduce((s,l)=>s+lineLen(l),0);
+  $("sTitle").textContent=`Pin ${i+1} · ${(cum/1000).toFixed(2)} km from start`;
+  $("sv").href=`https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p[0]},${p[1]}`;
+  $("mp").href=`https://www.mapillary.com/app/?lat=${p[0]}&lng=${p[1]}&z=18`;
+  if(!mini){ mini=L.map("close",{zoomControl:false,attributionControl:true});
+    L.tileLayer(ESRI,{maxZoom:19,attribution:"Imagery © Esri"}).addTo(mini);
+    ring=L.circle(p,{radius:150,color:"#fff",weight:2,fill:false,dashArray:"5 5"}).addTo(mini); }
+  setTimeout(()=>{mini.invalidateSize();mini.setView(p,18);ring.setLatLng(p)},50);
+  setRisk("gap","Checking…","",[]);
+  try{ const r=await riskAt(p); if(S.open===i) setRisk(r.level,r.label,r.sub,r.why); }
+  catch(e){ if(S.open===i) setRisk("gap","Unknown","map data didn't load",["Couldn't reach OpenStreetMap. Try again in a minute, and use Street View meanwhile."]); }
+}
+function closeSheet(){ $("sheet").hidden=true; S.open=-1; }
+$("sClose").onclick=closeSheet;
+$("sRemove").onclick=()=>{ if(S.open>=0){S.pins.splice(S.open,1);closeSheet();redraw()} };
+function setRisk(level,label,sub,why){
+  $("sRisk").className="risk "+level; $("sLevel").textContent=label; $("sSub").textContent=sub;
+  $("sWhy").replaceChildren(...why.map(t=>{const li=document.createElement("li");li.textContent=t;return li}));
+}
+
+// ---- risk rating ----
+// Points add up from things that matter for a run in the dark. 0-1 Low, 2-3 Medium, 4+ High.
+async function riskAt(p){
+  const c=p[0]+","+p[1];
+  const q=`[out:json][timeout:25];(
+    way["highway"](around:60,${c});
+    nwr["landuse"~"^(construction|brownfield|greenfield)$"](around:150,${c});
+    way["highway"="construction"](around:150,${c});
+    nwr["building"~"^(ruins|construction|abandoned)$"](around:150,${c});
+    nwr["abandoned"="yes"](around:150,${c}); nwr["disused"="yes"](around:150,${c}); nwr["ruins"="yes"](around:150,${c});
+    nwr["natural"~"^(sand|scrub|bare_rock|desert)$"](around:150,${c});
+    nwr["landuse"~"^(residential|commercial|retail)$"](around:80,${c});
+    way["building"](around:80,${c});
+    nwr["opening_hours"="24/7"](around:300,${c});
+  );out tags;`;
+  let j=null;
+  for(const u of ["https://overpass-api.de/api/interpreter","https://overpass.kumi.systems/api/interpreter"]){
+    try{ const r=await fetch(u,{method:"POST",body:"data="+encodeURIComponent(q),headers:{"Content-Type":"application/x-www-form-urlencoded"}}); if(r.ok){j=await r.json();break} }catch(e){}
+  }
+  if(!j) throw new Error("no data");
+  const T=j.elements.map(e=>e.tags||{});
+  const roads=T.filter(t=>t.highway&&t.highway!=="construction");
+  const lit=roads.filter(t=>/^(yes|24\/7|automatic)$/.test(t.lit||"")).length, unlit=roads.filter(t=>t.lit==="no").length;
+  const site=T.filter(t=>/^(construction|brownfield|greenfield)$/.test(t.landuse||"")||t.highway==="construction"||t.building==="construction").length;
+  const empty=T.filter(t=>/^(ruins|abandoned)$/.test(t.building||"")||t.abandoned==="yes"||t.disused==="yes"||t.ruins==="yes").length;
+  const sand=T.filter(t=>/^(sand|scrub|bare_rock|desert)$/.test(t.natural||"")).length;
+  const homes=T.some(t=>/^(residential|commercial|retail)$/.test(t.landuse||""))||T.filter(t=>t.building).length>=3;
+  const big=roads.filter(t=>/^(primary|trunk|secondary)(_link)?$/.test(t.highway)&&!/^(both|left|right|yes|separate)$/.test(t.sidewalk||"")).length;
+  const open24=T.filter(t=>t.opening_hours==="24/7").length;
+  let pts=0; const why=[];
+  if(empty){pts+=3;why.push(`Empty, derelict or unfinished building within 150 m.`)}
+  if(site){pts+=2;why.push(`Building site within 150 m. Expect trucks, dust or closed pavements.`)}
+  if(!homes){pts+=2;why.push("No homes or shops mapped right here, so it may be deserted at 4am.")}
+  if(sand){pts+=1;why.push("Open sand or scrub nearby. Watch for stray dogs.")}
+  if(big){pts+=1;why.push("Busy road with no pavement mapped.")}
+  if(roads.length){ if(unlit){pts+=2;why.push(`${unlit} nearby street${unlit>1?"s":""} mapped as unlit.`)}
+    else if(lit) why.push(`${lit} nearby street${lit>1?"s":""} mapped as lit.`);
+    else why.push("Street lighting isn't recorded here. Check Street View for lamp posts."); }
+  else {pts+=1;why.push("No paths or streets mapped within 60 m.")}
+  if(open24) why.push(`${open24} place${open24>1?"s":""} open 24 hours within 300 m.`);
+  if(why.length===0) why.push("Nothing worrying mapped nearby.");
+  const level=pts>=4?"high":pts>=2?"med":"low";
+  return {level,label:{low:"Low risk",med:"Medium risk",high:"High risk"}[level],sub:"estimate from map data",why};
+}
+
+// ---- start ----
+if(!S.start){ fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&q="+encodeURIComponent(AREA.search)).then(r=>r.json()).then(j=>{if(j[0]&&!S.start) map.setView([+j[0].lat,+j[0].lon],14)}).catch(()=>{}); }
+redraw().then(()=>{ if(S.start&&S.pins.length) map.fitBounds(L.latLngBounds([S.start,...S.pins]),{padding:[60,60]}); });
+</script>
+</body>
+</html>
