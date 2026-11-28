@@ -48,6 +48,7 @@ ul.why{margin:0;padding-left:20px;font-size:14.5px}ul.why li{margin:2px 0}
 .note{font-size:12.5px;color:var(--muted);margin:0}
 .pin{background:var(--accent);color:#fff;border:2px solid #fff;border-radius:14px;font:700 12px var(--font);display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.45);white-space:nowrap}
 .start{background:#1d8a4a;color:#fff;border:2px solid #fff;border-radius:8px;font:700 11px var(--font);display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.45)}
+.locme{display:grid!important;place-items:center;width:44px;height:44px;background:#fff;color:#2a7de1!important;font:700 24px/1 var(--font);text-decoration:none}
 .leaflet-top{top:calc(180px + env(safe-area-inset-top,0px))}
 </style>
 </head>
@@ -188,15 +189,22 @@ function showMe(pos){ const p=[pos.coords.latitude,pos.coords.longitude];
     meDot=L.circleMarker(p,{radius:8,color:"#fff",weight:3,fillColor:"#2a7de1",fillOpacity:1,interactive:false}).addTo(map); }
   else { meDot.setLatLng(p); meRing.setLatLng(p).setRadius(pos.coords.accuracy); }
   return p; }
-$("locBtn").onclick=()=>{
-  if(!navigator.geolocation){ $("msg").textContent="This browser can't share location."; return; }
-  $("msg").textContent="Finding you…";
+// Find the runner as soon as the map opens: blue dot, map centred on it, and it becomes the start if none is saved.
+function locate(setStart,quiet){
+  if(!navigator.geolocation){ if(!quiet) $("msg").textContent="This browser can't share location."; return; }
+  if(!quiet) $("msg").textContent="Finding you…";
   navigator.geolocation.getCurrentPosition(pos=>{
-    const p=showMe(pos); S.start=[+p[0].toFixed(6),+p[1].toFixed(6)]; S.setting=false; map.setView(p,17); redraw();
+    const p=showMe(pos); map.setView(p,17);
+    if(setStart){ S.start=[+p[0].toFixed(6),+p[1].toFixed(6)]; S.setting=false; }
+    redraw();
     if(!watching){ watching=true; navigator.geolocation.watchPosition(showMe,()=>{},{enableHighAccuracy:true}); }
-  },err=>{ $("msg").textContent=err.code===1?"Location is blocked. Allow it in Chrome's site settings.":"Couldn't get your location. Try again outside."; },
+  },err=>{ $("msg").textContent=err.code===1?"Location is off. Tap the lock icon by the address bar, allow Location, then reload.":"Couldn't get your location. Try again outside."; },
   {enableHighAccuracy:true,timeout:15000,maximumAge:0});
-};
+}
+$("locBtn").onclick=()=>locate(true,false);
+const LocCtl=L.Control.extend({options:{position:"topleft"},onAdd(){ const b=L.DomUtil.create("a","leaflet-bar locme"); b.href="#"; b.title="Show my location"; b.setAttribute("role","button"); b.textContent="◎";
+  L.DomEvent.on(b,"click",e=>{L.DomEvent.preventDefault(e);L.DomEvent.stopPropagation(e);locate(false,false)}); return b; }});
+new LocCtl().addTo(map);
 
 // ---- pin sheet ----
 let mini=null,ring=null;
@@ -268,6 +276,7 @@ async function riskAt(p){
 }
 
 // ---- start ----
+locate(!S.start,true);
 if(!S.start){ fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=en&q="+encodeURIComponent(AREA.search)).then(r=>r.json()).then(j=>{if(j[0]&&!S.start) map.setView([+j[0].lat,+j[0].lon],14)}).catch(()=>{}); }
 redraw().then(()=>{ if(S.start&&S.pins.length) map.fitBounds(L.latLngBounds([S.start,...S.pins]),{padding:[60,60]}); });
 </script>
