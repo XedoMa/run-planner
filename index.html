@@ -148,7 +148,7 @@ const $=id=>document.getElementById(id);
 const load=(k,d)=>{try{const v=localStorage.getItem("run:"+k);return v?JSON.parse(v):d}catch(e){return d}};
 const save=(k,v)=>{try{localStorage.setItem("run:"+k,JSON.stringify(v))}catch(e){}};
 
-const S={start:load("start",null),pins:load("pins",[]),legs:[],raw:[],rawKm:0,smooth:null,setting:false,open:-1,req:0};
+const S={start:load("start",null),pins:load("pins",[]),legs:[],raw:[],rawKm:0,smooth:null,repeatKm:0,setting:false,open:-1,req:0};
 
 const map=L.map("map",{zoomControl:true}).setView(S.start||AREA.centre,S.start?16:13);
 // Base map: OpenFreeMap vector map (free, no key) with every label forced to English,
@@ -204,8 +204,8 @@ async function redraw(){
   $("msg").textContent=S.setting?"Tap the map to place your start":!S.start?"Tap the map to set your start":S.pins.length?`${S.pins.length} pin${S.pins.length>1?"s":""} · along paths`:"Tap the map to drop a pin";
   $("startBtn").classList.toggle("on",S.setting);
   $("ready").hidden=!(S.start&&S.pins.length)||!$("sheet").hidden;
-  $("rtxt").textContent=S.smooth?`Smoothed: ${S.rawKm.toFixed(2)} km → ${(total/1000).toFixed(2)} km`:`Route ready · ${(total/1000).toFixed(2)} km`;
-  $("smoothBtn").textContent=S.smooth?"Undo smooth":"Smooth route";
+  $("rtxt").textContent=S.smooth?`Loop back to start · ${(total/1000).toFixed(2)} km · ${S.repeatKm>0.05?S.repeatKm.toFixed(1)+" km on the same road twice":"no road run twice"}`:`Route ready · ${(total/1000).toFixed(2)} km`;
+  $("smoothBtn").textContent=S.smooth?"Undo":"Smooth";
   return cum;
 }
 
@@ -303,13 +303,41 @@ function simplify(l,tol){ if(l.length<3) return l; const keep=new Uint8Array(l.l
   return l.filter((_,i)=>keep[i]); }
 function segDist(p,a,b){ const k=Math.cos(rad(p[0]))*111320,m=110540; const ax=(a[1]-p[1])*k,ay=(a[0]-p[0])*m,bx=(b[1]-p[1])*k,by=(b[0]-p[0])*m;
   const dx=bx-ax,dy=by-ay,L2=dx*dx+dy*dy; let t=L2?-(ax*dx+ay*dy)/L2:0; t=Math.max(0,Math.min(1,t)); return Math.hypot(ax+t*dx,ay+t*dy); }
+// Smooth = one loop from the start, through the pins, back to the start, avoiding roads already run.
+// For each leg it compares the router's alternatives and detours via points to each side, and keeps the one that repeats the least road.
+const OSRM_FOOT="https://routing.openstreetmap.de/routed-foot/route/v1/driving/";
+async function osrm(pts,alts){ try{ const r=await fetch(OSRM_FOOT+pts.map(p=>p[1].toFixed(6)+","+p[0].toFixed(6)).join(";")+"?overview=full&geometries=geojson&continue_straight=true"+(alts?"&alternatives=3":""));
+  const j=await r.json(); return (j.routes||[]).map(x=>x.geometry.coordinates.map(c=>[c[1],c[0]])); }catch(e){ return []; } }
+function samples(l,step){ const c=cumDist(l), out=[]; for(let d=0;d<=c[c.length-1];d+=step) out.push(pointAt(l,c,d)); return out; }
+function repeatedMeters(cand,used,step){ // metres of cand that run along used road, or along itself (out-and-back)
+  const sm=samples(cand,step); let rep=0;
+  sm.forEach((p,k)=>{ const near=q=>Math.abs(q[0]-p[0])<0.00015&&Math.abs(q[1]-p[1])<0.00016&&hav(p,q)<14;
+    if(used.some(near)||sm.slice(0,Math.max(0,k-6)).some(near)) rep+=step; });
+  return rep; }
+function sideVias(a,b){ const mid=[(a[0]+b[0])/2,(a[1]+b[1])/2], k=Math.cos(rad(mid[0]));
+  const dx=(b[1]-a[1])*k, dy=b[0]-a[0], n=Math.hypot(dx,dy)||1, len=hav(a,b);
+  return [0.35,-0.35,0.6,-0.6].map(f=>{ const off=Math.max(250,len*f*Math.sign(f))*Math.sign(f)/111000; return [mid[0]+dx/n*off, mid[1]-dy/n*off/k]; }); }
 $("smoothBtn").onclick=async()=>{
-  if(S.smooth){ S.smooth=null; redraw(); return; }
-  const stops=[S.start,...S.pins]; $("smoothBtn").disabled=true; $("rtxt").textContent="Smoothing…";
-  let line=S.raw.slice();
-  try{ const r=await fetch("https://routing.openstreetmap.de/routed-foot/route/v1/driving/"+stops.map(p=>p[1]+","+p[0]).join(";")+"?overview=full&geometries=geojson&continue_straight=true");
-    const j=await r.json(); if(j.routes&&j.routes[0]) line=j.routes[0].geometry.coordinates.map(c=>[c[1],c[0]]); }catch(e){}
-  S.smooth=simplify(cutSpurs(line),4); $("smoothBtn").disabled=false; redraw();
+  if(S.smooth){ S.smooth=null; S.repeatKm=0; redraw(); return; }
+  const stops=[S.start,...S.pins]; const last=stops[stops.length-1];
+  if(hav(last,S.start)>60) stops.push(S.start); // close the loop
+  $("smoothBtn").disabled=true;
+  let line=[stops[0]], used=[];
+  for(let i=1;i<stops.length;i++){
+    $("rtxt").textContent=`Making a loop… ${i}/${stops.length-1}`;
+    const a=stops[i-1], b=stops[i];
+    const sets=await Promise.all([osrm([a,b],true),...sideVias(a,b).map(v=>osrm([a,v,b],false))]);
+    const cands=sets.flat(); if(!cands.length) cands.push([a,b]);
+    const direct=lineLen(cands[0]);
+    let best=null;
+    for(const c of cands){ const L=lineLen(c); if(L>direct*1.8+400) continue; // don't wander far just to avoid a repeat
+      const rep=repeatedMeters(c,used,15); const score=L+rep*4;
+      if(!best||score<best.score) best={c,score,rep}; }
+    line=line.concat(best.c.slice(1)); used=used.concat(samples(best.c,15));
+  }
+  line=simplify(cutSpurs(line),4);
+  S.repeatKm=repeatedMeters(line,[],15)/1000;
+  S.smooth=line; $("smoothBtn").disabled=false; redraw();
 };
 
 // ---- saved routes (this phone only) ----
@@ -318,7 +346,7 @@ $("saveForm").addEventListener("submit",e=>{ e.preventDefault();
   const line=S.smooth||S.raw; if(!S.start||!S.pins.length) return;
   const km=lineLen(line)/1000, d=new Date();
   const name=$("saveName").value.trim()||("Route "+d.toLocaleDateString("en-GB",{day:"numeric",month:"short"}));
-  const all=load("routes",[]); all.unshift({name,km:+km.toFixed(2),date:d.toISOString(),start:S.start,pins:S.pins,smooth:S.smooth||null});
+  const all=load("routes",[]); all.unshift({name,km:+km.toFixed(2),date:d.toISOString(),start:S.start,pins:S.pins,smooth:S.smooth||null,repeatKm:S.repeatKm||0});
   save("routes",all); $("saveForm").hidden=true; $("rtxt").textContent=`Saved "${name}" · ${km.toFixed(2)} km`; });
 function renderRoutes(){ const ul=$("routeList"); ul.replaceChildren(); const all=load("routes",[]);
   if(!all.length){ const li=document.createElement("li"); li.textContent="No saved routes yet. Map a route, then tap Save."; ul.append(li); return; }
@@ -326,7 +354,7 @@ function renderRoutes(){ const ul=$("routeList"); ul.replaceChildren(); const al
     const b=document.createElement("b"); b.textContent=r.name; const sm=document.createElement("small");
     sm.textContent=`${r.km.toFixed(2)} km · ${new Date(r.date).toLocaleDateString("en-GB",{day:"numeric",month:"short"})}${r.smooth?" · smoothed":""}`; t.append(b,sm);
     const open=document.createElement("button"); open.className="main"; open.textContent="Open";
-    open.onclick=()=>{ S.start=r.start; S.pins=r.pins.slice(); S.smooth=r.smooth; $("routesSheet").hidden=true;
+    open.onclick=()=>{ S.start=r.start; S.pins=r.pins.slice(); S.smooth=r.smooth; S.repeatKm=r.repeatKm||0; $("routesSheet").hidden=true;
       redraw().then(()=>map.fitBounds(L.latLngBounds([r.start,...r.pins]),{padding:[70,70]})); };
     const del=document.createElement("button"); del.className="del"; del.textContent="Delete";
     del.onclick=()=>{ if(del.dataset.sure){ const a=load("routes",[]); a.splice(i,1); save("routes",a); renderRoutes(); } else { del.dataset.sure="1"; del.textContent="Sure?"; } };
