@@ -41,6 +41,18 @@ button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 #gpxSheet{left:0;right:0;bottom:0;border-radius:16px 16px 0 0;padding:14px max(16px,env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));display:flex;flex-direction:column;gap:8px;z-index:1100}
 #gpxSheet a{color:var(--accent);font-weight:600}
 #gpxSheet header{display:flex;align-items:center;gap:10px}#gpxSheet h2{margin:0;font-size:19px;flex:1}
+#saveForm{display:flex;gap:6px}
+#saveForm input{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:0 10px;min-height:44px}
+#saveForm button{flex:0 0 auto}
+#bar button{padding:0 6px;font-size:15px}
+#routesSheet{left:0;right:0;bottom:0;border-radius:16px 16px 0 0;padding:14px max(16px,env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));max-height:75vh;overflow:auto;display:flex;flex-direction:column;gap:8px;z-index:1100}
+#routesSheet header{display:flex;align-items:center;gap:10px}#routesSheet h2{margin:0;font-size:19px;flex:1}
+#routeList{list-style:none;margin:0;padding:0}
+#routeList li{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
+#routeList li .t{flex:1;min-width:0}#routeList li .t b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#routeList li .t small{color:var(--muted)}
+#routeList li button{flex:0 0 auto;min-height:40px;padding:0 12px}
+#routeList li button.del{color:var(--high)}
 #sheet{left:0;right:0;bottom:0;border-radius:16px 16px 0 0;padding:14px max(16px,env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));max-height:72vh;overflow:auto;display:flex;flex-direction:column;gap:10px}
 #sheet header{display:flex;align-items:center;gap:10px}
 #sheet h2{margin:0;font-size:19px;flex:1}
@@ -78,9 +90,14 @@ ul.why{margin:0;padding-left:20px;font-size:14.5px}ul.why li{margin:2px 0}
 <div class="card" id="ready" hidden>
   <div class="rtxt" id="rtxt">Route ready</div>
   <div class="rbtns">
-    <button id="smoothBtn">Smooth route</button>
-    <button id="gpxBtn" class="main">Download for Garmin</button>
+    <button id="smoothBtn">Smooth</button>
+    <button id="saveBtn">Save</button>
+    <button id="gpxBtn" class="main">Garmin</button>
   </div>
+  <form id="saveForm" hidden autocomplete="off">
+    <input id="saveName" placeholder="Name this route, e.g. Morning 10k" aria-label="Route name" maxlength="40">
+    <button type="submit" class="main">Save</button>
+  </form>
 </div>
 
 <div class="card" id="gpxSheet" hidden>
@@ -97,7 +114,14 @@ ul.why{margin:0;padding-left:20px;font-size:14.5px}ul.why li{margin:2px 0}
 <div class="card" id="bar">
   <button id="startBtn">Set start</button>
   <button id="undoBtn">Undo pin</button>
-  <button id="clearBtn">Clear pins</button>
+  <button id="clearBtn">Clear</button>
+  <button id="routesBtn">My routes</button>
+</div>
+
+<div class="card" id="routesSheet" hidden>
+  <header><h2>My routes</h2><button class="x" id="rClose" aria-label="Close">✕</button></header>
+  <ul id="routeList"></ul>
+  <p class="note">Saved on this phone only. Nobody else can see them.</p>
 </div>
 
 <div class="card" id="sheet" hidden>
@@ -287,6 +311,28 @@ $("smoothBtn").onclick=async()=>{
     const j=await r.json(); if(j.routes&&j.routes[0]) line=j.routes[0].geometry.coordinates.map(c=>[c[1],c[0]]); }catch(e){}
   S.smooth=simplify(cutSpurs(line),4); $("smoothBtn").disabled=false; redraw();
 };
+
+// ---- saved routes (this phone only) ----
+$("saveBtn").onclick=()=>{ const f=$("saveForm"); f.hidden=!f.hidden; if(!f.hidden){ $("saveName").value=""; $("saveName").focus(); } };
+$("saveForm").addEventListener("submit",e=>{ e.preventDefault();
+  const line=S.smooth||S.raw; if(!S.start||!S.pins.length) return;
+  const km=lineLen(line)/1000, d=new Date();
+  const name=$("saveName").value.trim()||("Route "+d.toLocaleDateString("en-GB",{day:"numeric",month:"short"}));
+  const all=load("routes",[]); all.unshift({name,km:+km.toFixed(2),date:d.toISOString(),start:S.start,pins:S.pins,smooth:S.smooth||null});
+  save("routes",all); $("saveForm").hidden=true; $("rtxt").textContent=`Saved "${name}" · ${km.toFixed(2)} km`; });
+function renderRoutes(){ const ul=$("routeList"); ul.replaceChildren(); const all=load("routes",[]);
+  if(!all.length){ const li=document.createElement("li"); li.textContent="No saved routes yet. Map a route, then tap Save."; ul.append(li); return; }
+  all.forEach((r,i)=>{ const li=document.createElement("li"); const t=document.createElement("div"); t.className="t";
+    const b=document.createElement("b"); b.textContent=r.name; const sm=document.createElement("small");
+    sm.textContent=`${r.km.toFixed(2)} km · ${new Date(r.date).toLocaleDateString("en-GB",{day:"numeric",month:"short"})}${r.smooth?" · smoothed":""}`; t.append(b,sm);
+    const open=document.createElement("button"); open.className="main"; open.textContent="Open";
+    open.onclick=()=>{ S.start=r.start; S.pins=r.pins.slice(); S.smooth=r.smooth; $("routesSheet").hidden=true;
+      redraw().then(()=>map.fitBounds(L.latLngBounds([r.start,...r.pins]),{padding:[70,70]})); };
+    const del=document.createElement("button"); del.className="del"; del.textContent="Delete";
+    del.onclick=()=>{ if(del.dataset.sure){ const a=load("routes",[]); a.splice(i,1); save("routes",a); renderRoutes(); } else { del.dataset.sure="1"; del.textContent="Sure?"; } };
+    li.append(t,open,del); ul.append(li); }); }
+$("routesBtn").onclick=()=>{ closeSheet(); $("gpxSheet").hidden=true; renderRoutes(); $("routesSheet").hidden=false; };
+$("rClose").onclick=()=>{ $("routesSheet").hidden=true; };
 
 // ---- GPX for Garmin ----
 $("gpxBtn").onclick=()=>{
