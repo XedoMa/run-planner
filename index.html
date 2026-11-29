@@ -34,6 +34,13 @@ html,body{height:100%;margin:0;font:16px/1.4 var(--font);color:var(--fg);backgro
 button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:10px;min-height:46px;padding:0 12px;cursor:pointer;flex:1}
 button.on,button.main{background:var(--accent);border-color:var(--accent);color:var(--ink)}
 button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#ready{bottom:calc(84px + env(safe-area-inset-bottom,0px));left:max(10px,env(safe-area-inset-left,0px));right:max(10px,env(safe-area-inset-right,0px));padding:10px;display:flex;flex-direction:column;gap:8px}
+#ready .rtxt{font-size:14px;color:var(--muted);padding:0 4px}
+#ready .rbtns{display:flex;gap:8px}
+#help{font-size:13.5px;color:var(--muted);margin:0;padding:0 4px}
+#gpxSheet{left:0;right:0;bottom:0;border-radius:16px 16px 0 0;padding:14px max(16px,env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));display:flex;flex-direction:column;gap:8px;z-index:1100}
+#gpxSheet a{color:var(--accent);font-weight:600}
+#gpxSheet header{display:flex;align-items:center;gap:10px}#gpxSheet h2{margin:0;font-size:19px;flex:1}
 #sheet{left:0;right:0;bottom:0;border-radius:16px 16px 0 0;padding:14px max(16px,env(safe-area-inset-right,0px)) calc(16px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));max-height:72vh;overflow:auto;display:flex;flex-direction:column;gap:10px}
 #sheet header{display:flex;align-items:center;gap:10px}
 #sheet h2{margin:0;font-size:19px;flex:1}
@@ -68,6 +75,25 @@ ul.why{margin:0;padding-left:20px;font-size:14.5px}ul.why li{margin:2px 0}
   <ul id="results" hidden></ul>
 </div>
 
+<div class="card" id="ready" hidden>
+  <div class="rtxt" id="rtxt">Route ready</div>
+  <div class="rbtns">
+    <button id="smoothBtn">Smooth route</button>
+    <button id="gpxBtn" class="main">Download for Garmin</button>
+  </div>
+</div>
+
+<div class="card" id="gpxSheet" hidden>
+  <header><h2>Add it to Garmin Connect</h2><button class="x" id="gClose" aria-label="Close">✕</button></header>
+  <ol class="why">
+    <li>The route has downloaded as a .gpx file.</li>
+    <li>Open <a href="https://connect.garmin.com/modern/courses" target="_blank" rel="noopener">Garmin Connect Courses ↗</a> and sign in. If the page looks cut down, use Chrome's menu ⋮ and tick <b>Desktop site</b>.</li>
+    <li>Tap <b>Import</b> and pick the file from Downloads.</li>
+    <li>Choose <b>Running</b>, tap <b>Get Started</b>, then <b>Save New Course</b>.</li>
+    <li>Tap <b>Send to Device</b>, or open Garmin Connect on your phone and sync your watch.</li>
+  </ol>
+</div>
+
 <div class="card" id="bar">
   <button id="startBtn">Set start</button>
   <button id="undoBtn">Undo pin</button>
@@ -98,7 +124,7 @@ const $=id=>document.getElementById(id);
 const load=(k,d)=>{try{const v=localStorage.getItem("run:"+k);return v?JSON.parse(v):d}catch(e){return d}};
 const save=(k,v)=>{try{localStorage.setItem("run:"+k,JSON.stringify(v))}catch(e){}};
 
-const S={start:load("start",null),pins:load("pins",[]),legs:[],setting:false,open:-1,req:0};
+const S={start:load("start",null),pins:load("pins",[]),legs:[],raw:[],rawKm:0,smooth:null,setting:false,open:-1,req:0};
 
 const map=L.map("map",{zoomControl:true}).setView(S.start||AREA.centre,S.start?16:13);
 // Base map: OpenFreeMap vector map (free, no key) with every label forced to English,
@@ -136,32 +162,37 @@ async function redraw(){
   save("start",S.start); save("pins",S.pins);
   marks.clearLayers();
   if(S.start){ const sm=L.marker(S.start,{icon:L.divIcon({className:"start",html:"START",iconSize:[48,22]}),zIndexOffset:500,draggable:true,title:"Start (drag to move)"}).addTo(marks);
-    sm.on("dragend",e=>{const ll=e.target.getLatLng();S.start=[+ll.lat.toFixed(6),+ll.lng.toFixed(6)];redraw()}); }
+    sm.on("dragend",e=>{const ll=e.target.getLatLng();S.smooth=null;S.start=[+ll.lat.toFixed(6),+ll.lng.toFixed(6)];redraw()}); }
   const id=++S.req; const stops=S.start?[S.start,...S.pins]:[]; const legs=[];
   for(let i=1;i<stops.length;i++) legs.push(await leg(stops[i-1],stops[i]));
   if(id!==S.req) return;
   S.legs=legs; let total=0; const cum=[];
   legs.forEach(l=>{total+=lineLen(l);cum.push(total)});
-  routeLine.setLatLngs(legs.flat());
+  S.raw=legs.flat(); S.rawKm=total/1000;
+  const shown=S.smooth||S.raw; if(S.smooth) total=lineLen(S.smooth);
+  routeLine.setLatLngs(shown);
   S.pins.forEach((p,i)=>{
     const txt=(cum[i]/1000).toFixed(1)+" km";
     const m=L.marker(p,{icon:L.divIcon({className:"pin",html:txt,iconSize:[58,26]}),draggable:true,title:"Pin "+(i+1)}).addTo(marks);
-    m.on("click",()=>openPin(i)); m.on("dragend",e=>{const ll=e.target.getLatLng();S.pins[i]=[ll.lat,ll.lng];redraw().then(()=>openPin(i))});
+    m.on("click",()=>openPin(i)); m.on("dragend",e=>{const ll=e.target.getLatLng();S.smooth=null;S.pins[i]=[ll.lat,ll.lng];redraw().then(()=>openPin(i))});
   });
   $("km").textContent=(total/1000).toFixed(2);
   $("msg").textContent=S.setting?"Tap the map to place your start":!S.start?"Tap the map to set your start":S.pins.length?`${S.pins.length} pin${S.pins.length>1?"s":""} · along paths`:"Tap the map to drop a pin";
   $("startBtn").classList.toggle("on",S.setting);
+  $("ready").hidden=!(S.start&&S.pins.length)||!$("sheet").hidden;
+  $("rtxt").textContent=S.smooth?`Smoothed: ${S.rawKm.toFixed(2)} km → ${(total/1000).toFixed(2)} km`:`Route ready · ${(total/1000).toFixed(2)} km`;
+  $("smoothBtn").textContent=S.smooth?"Undo smooth":"Smooth route";
   return cum;
 }
 
 map.on("click",e=>{
   const p=[+e.latlng.lat.toFixed(6),+e.latlng.lng.toFixed(6)];
   if(S.setting||!S.start){ S.start=p; S.setting=false; redraw(); return; }
-  S.pins.push(p); redraw().then(()=>openPin(S.pins.length-1));
+  S.smooth=null; S.pins.push(p); redraw().then(()=>openPin(S.pins.length-1));
 });
 $("startBtn").onclick=()=>{S.setting=!S.setting;redraw()};
-$("undoBtn").onclick=()=>{S.pins.pop();closeSheet();redraw()};
-$("clearBtn").onclick=()=>{S.pins=[];closeSheet();redraw()};
+$("undoBtn").onclick=()=>{S.smooth=null;S.pins.pop();closeSheet();redraw()};
+$("clearBtn").onclick=()=>{S.smooth=null;S.pins=[];closeSheet();redraw()};
 
 // Plus Code (Open Location Code) decoding, including short codes like "XXXX+XX" near a reference point.
 const OLC_A="23456789CFGHJMPQRVWX", OLC_R=[20,1,0.05,0.0025,0.000125];
@@ -227,10 +258,51 @@ const LocCtl=L.Control.extend({options:{position:"topleft"},onAdd(){ const b=L.D
   L.DomEvent.on(b,"click",e=>{L.DomEvent.preventDefault(e);L.DomEvent.stopPropagation(e);locate(false,false)}); return b; }});
 new LocCtl().addTo(map);
 
+// ---- smooth route ----
+// 1) one walking route through all stops that avoids U-turns at pins, 2) cut out-and-back spurs, 3) remove tiny zigzags.
+function cumDist(l){const c=[0];for(let i=1;i<l.length;i++)c.push(c[i-1]+hav(l[i-1],l[i]));return c}
+function pointAt(l,c,d){let k=1;while(k<l.length-1&&c[k]<d)k++;const f=(d-c[k-1])/((c[k]-c[k-1])||1);return [l[k-1][0]+(l[k][0]-l[k-1][0])*f,l[k-1][1]+(l[k][1]-l[k-1][1])*f]}
+function cutSpurs(l){
+  let changed=true;
+  while(changed){ changed=false; const c=cumDist(l);
+    outer: for(let i=0;i<l.length-2;i++){
+      for(let j=l.length-1;j>i+1;j--){ const span=c[j]-c[i]; if(span>800||span<30) continue;
+        if(hav(l[i],l[j])>15) continue;
+        // a spur goes out and comes back the same way: points at equal distance from each end line up
+        const ok=[0.2,0.35,0.45].every(f=>hav(pointAt(l,c,c[i]+span*f),pointAt(l,c,c[j]-span*f))<20);
+        if(ok){ l=l.slice(0,i+1).concat(l.slice(j)); changed=true; break outer; } } } }
+  return l;
+}
+function simplify(l,tol){ if(l.length<3) return l; const keep=new Uint8Array(l.length); keep[0]=keep[l.length-1]=1;
+  const st=[[0,l.length-1]]; while(st.length){ const [a,b]=st.pop(); let md=0,mi=-1;
+    for(let i=a+1;i<b;i++){ const d=segDist(l[i],l[a],l[b]); if(d>md){md=d;mi=i} } if(md>tol){keep[mi]=1;st.push([a,mi],[mi,b])} }
+  return l.filter((_,i)=>keep[i]); }
+function segDist(p,a,b){ const k=Math.cos(rad(p[0]))*111320,m=110540; const ax=(a[1]-p[1])*k,ay=(a[0]-p[0])*m,bx=(b[1]-p[1])*k,by=(b[0]-p[0])*m;
+  const dx=bx-ax,dy=by-ay,L2=dx*dx+dy*dy; let t=L2?-(ax*dx+ay*dy)/L2:0; t=Math.max(0,Math.min(1,t)); return Math.hypot(ax+t*dx,ay+t*dy); }
+$("smoothBtn").onclick=async()=>{
+  if(S.smooth){ S.smooth=null; redraw(); return; }
+  const stops=[S.start,...S.pins]; $("smoothBtn").disabled=true; $("rtxt").textContent="Smoothing…";
+  let line=S.raw.slice();
+  try{ const r=await fetch("https://routing.openstreetmap.de/routed-foot/route/v1/driving/"+stops.map(p=>p[1]+","+p[0]).join(";")+"?overview=full&geometries=geojson&continue_straight=true");
+    const j=await r.json(); if(j.routes&&j.routes[0]) line=j.routes[0].geometry.coordinates.map(c=>[c[1],c[0]]); }catch(e){}
+  S.smooth=simplify(cutSpurs(line),4); $("smoothBtn").disabled=false; redraw();
+};
+
+// ---- GPX for Garmin ----
+$("gpxBtn").onclick=()=>{
+  const line=S.smooth||S.raw; if(!line||line.length<2) return;
+  const d=new Date(), name="Run "+d.toLocaleDateString("en-GB",{day:"numeric",month:"short"})+" "+(lineLen(line)/1000).toFixed(1)+"km";
+  const gpx='<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Run Planner" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>'+name+'</name></metadata>\n<trk><name>'+name+'</name><type>running</type><trkseg>\n'+
+    line.map(p=>'<trkpt lat="'+p[0].toFixed(6)+'" lon="'+p[1].toFixed(6)+'"></trkpt>').join("\n")+'\n</trkseg></trk>\n</gpx>\n';
+  const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([gpx],{type:"application/gpx+xml"})); a.download=name.replace(/\s+/g,"-")+".gpx";
+  document.body.append(a); a.click(); a.remove();
+  $("gpxSheet").hidden=false;
+};
+
 // ---- pin sheet ----
 let mini=null,ring=null;
 async function openPin(i){
-  const p=S.pins[i]; if(!p) return; S.open=i; $("sheet").hidden=false;
+  const p=S.pins[i]; if(!p) return; S.open=i; $("sheet").hidden=false; $("ready").hidden=true;
   const cum=S.legs.slice(0,i+1).reduce((s,l)=>s+lineLen(l),0);
   $("sTitle").textContent=`Pin ${i+1} · ${(cum/1000).toFixed(2)} km from start`;
   $("sv").href=`https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${p[0]},${p[1]}`;
@@ -243,8 +315,9 @@ async function openPin(i){
   try{ const r=await riskAt(p); if(S.open===i) setRisk(r.level,r.label,r.sub,r.why); }
   catch(e){ if(S.open===i) setRisk("gap","Unknown","map data didn't load",["Couldn't reach OpenStreetMap. Try again in a minute, and use Street View meanwhile."]); }
 }
-function closeSheet(){ $("sheet").hidden=true; S.open=-1; }
+function closeSheet(){ $("sheet").hidden=true; S.open=-1; $("ready").hidden=!(S.start&&S.pins.length); }
 $("sClose").onclick=closeSheet;
+$("gClose").onclick=()=>{$("gpxSheet").hidden=true};
 $("sRemove").onclick=()=>{ if(S.open>=0){S.pins.splice(S.open,1);closeSheet();redraw()} };
 function setRisk(level,label,sub,why){
   $("sRisk").className="risk "+level; $("sLevel").textContent=label; $("sSub").textContent=sub;
