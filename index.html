@@ -23,7 +23,11 @@ html,body{height:100%;margin:0;font:16px/1.4 var(--font);color:var(--fg);backgro
 #find{display:flex;gap:6px}
 #find input{flex:1;min-width:0;font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:0 10px;min-height:44px}
 #find button{flex:0 0 auto}
-#locBtn{flex:0 0 auto;min-height:40px;font-size:14.5px}
+.looprow{display:flex;gap:6px;align-items:center}
+.looprow #locBtn{flex:1 1 auto;min-height:44px;font-size:14.5px;padding:0 8px}
+.looprow input{width:3.6em;flex:0 0 auto;text-align:center;font:inherit;font-weight:700;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:10px;min-height:44px}
+.looprow .unit{color:var(--muted);font-size:14px}
+.looprow #loopBtn{flex:0 0 auto}
 #results{list-style:none;margin:0;padding:0;max-height:40vh;overflow:auto;border-top:1px solid var(--line)}
 #results li{padding:10px 4px;border-bottom:1px solid var(--line);cursor:pointer;font-size:14.5px}
 #results li small{display:block;color:var(--muted)}
@@ -68,7 +72,7 @@ ul.why{margin:0;padding-left:20px;font-size:14.5px}ul.why li{margin:2px 0}
 .pin{background:var(--accent);color:#fff;border:2px solid #fff;border-radius:14px;font:700 12px var(--font);display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.45);white-space:nowrap}
 .start{background:#1d8a4a;color:#fff;border:2px solid #fff;border-radius:8px;font:700 11px var(--font);display:grid;place-items:center;box-shadow:0 1px 4px rgba(0,0,0,.45)}
 .locme{display:grid!important;place-items:center;width:44px;height:44px;background:#fff;color:#2a7de1!important;font:700 24px/1 var(--font);text-decoration:none}
-.leaflet-top{top:calc(180px + env(safe-area-inset-top,0px))}
+.leaflet-top{top:calc(185px + env(safe-area-inset-top,0px))}
 </style>
 </head>
 <body>
@@ -83,7 +87,11 @@ ul.why{margin:0;padding-left:20px;font-size:14.5px}ul.why li{margin:2px 0}
     <input id="addr" type="search" placeholder="Address, Plus Code or 25.40, 55.52" aria-label="Start address">
     <button type="submit" class="main">Find</button>
   </form>
-  <button type="button" id="locBtn">Use my current location as start</button>
+  <div class="looprow">
+    <button type="button" id="locBtn">◎ Start here</button>
+    <input id="loopKm" inputmode="decimal" value="10" aria-label="Loop distance in km"><span class="unit">km</span>
+    <button type="button" id="loopBtn" class="main">Make loop</button>
+  </div>
   <ul id="results" hidden></ul>
 </div>
 
@@ -216,7 +224,7 @@ map.on("click",e=>{
 });
 $("startBtn").onclick=()=>{S.setting=!S.setting;redraw()};
 $("undoBtn").onclick=()=>{S.smooth=null;S.pins.pop();closeSheet();redraw()};
-$("clearBtn").onclick=()=>{S.smooth=null;S.pins=[];closeSheet();redraw()};
+$("clearBtn").onclick=()=>{S.smooth=null;S.pins=[];$("loopBtn").textContent="Make loop";closeSheet();redraw()};
 
 // Plus Code (Open Location Code) decoding, including short codes like "XXXX+XX" near a reference point.
 const OLC_A="23456789CFGHJMPQRVWX", OLC_R=[20,1,0.05,0.0025,0.000125];
@@ -339,6 +347,46 @@ $("smoothBtn").onclick=async()=>{
   S.repeatKm=repeatedMeters(line,[],15)/1000;
   S.smooth=line; $("smoothBtn").disabled=false; redraw();
 };
+
+// ---- make a loop from a distance ----
+// Puts three turning points on a circle that passes through the start, routes start → 1 → 2 → 3 → start,
+// then adjusts the circle size until the distance matches. Tries different directions and keeps the loop
+// that is closest to the distance with the least road run twice. "Make loop" again gives the next direction.
+let loopTurn=0;
+function circlePts(st,bearing,r){ const k=111320*Math.cos(rad(st[0])), toLL=(b,d)=>[st[0]+d*Math.cos(rad(b))/110540, st[1]+d*Math.sin(rad(b))/k];
+  const c=toLL(bearing,r); return [1,2,3].map(i=>{const b=rad(bearing+180+i*90);return [c[0]+r*Math.cos(b)/110540, c[1]+r*Math.sin(b)/k]}); }
+async function tryLoop(st,bearing,target){
+  let r=target/(2*Math.PI)/1.3, best=null;
+  for(let it=0;it<3;it++){
+    const wps=circlePts(st,bearing,r); const routes=await osrm([st,...wps,st],false); if(!routes.length) break;
+    const line=simplify(cutSpurs(routes[0]),4), L=lineLen(line), repM=repeatedMeters(line,[],15);
+    const cand={line,wps,L,rep:repM/1000,score:Math.abs(L-target)/target+2*repM/L};
+    if(!best||cand.score<best.score) best=cand;
+    if(Math.abs(L-target)/target<0.05) break;
+    r*=target/L;
+  }
+  return best;
+}
+$("loopBtn").onclick=async()=>{
+  if(!S.start){ $("msg").textContent="Set your start first"; return; }
+  const km=parseFloat(($("loopKm").value||"").replace(",",".")); if(!(km>=1&&km<=50)){ $("msg").textContent="Type a distance from 1 to 50 km"; return; }
+  save("loopKm",km); const target=km*1000; $("loopBtn").disabled=true; closeSheet();
+  const start=loopTurn; let best=null;
+  for(let n=0;n<8;n++){
+    const bearing=((start+n)%8)*45; $("msg").textContent=`Finding a ${km} km loop… (${n+1})`;
+    const c=await tryLoop(S.start,bearing,target); if(!c) continue; c.bearing=bearing;
+    if(!best||c.score<best.score) best=c;
+    if(Math.abs(c.L-target)/target<0.06&&c.rep*1000/c.L<0.04){ loopTurn=(start+n+1)%8; break; }
+    loopTurn=(start+n+1)%8;
+  }
+  $("loopBtn").disabled=false;
+  if(!best){ $("msg").textContent="Couldn't reach the route service. Try again in a minute."; return; }
+  S.pins=best.wps.map(p=>[+p[0].toFixed(6),+p[1].toFixed(6)]); S.smooth=best.line; S.repeatKm=best.rep; S.selected=-1;
+  $("loopBtn").textContent="Another loop";
+  await redraw(); map.fitBounds(routeLine.getBounds(),{padding:[60,60]});
+};
+$("loopKm").addEventListener("input",()=>{ $("loopBtn").textContent="Make loop"; });
+$("loopKm").value=load("loopKm",10);
 
 // ---- saved routes (this phone only) ----
 $("saveBtn").onclick=()=>{ const f=$("saveForm"); f.hidden=!f.hidden; if(!f.hidden){ $("saveName").value=""; $("saveName").focus(); } };
